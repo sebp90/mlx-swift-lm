@@ -300,20 +300,27 @@ private class Gemma4Attention: Module {
             values = sharedV
         } else {
             var k = kProj(x).reshaped(B, L, nKvHeads, effectiveHeadDim)
-            k = kNorm(k)
-            k = k.transposed(0, 2, 1, 3)
-            k = gemma4ApplyRotaryPosition(rope, to: k, offset: activePositionOffset)
 
             var v: MLXArray
             if let vProj {
                 v = vProj(x).reshaped(B, L, nKvHeads, effectiveHeadDim)
-                v = vNorm(v)
-                v = v.transposed(0, 2, 1, 3)
             } else {
-                // k is already transposed to (B, nKvHeads, L, head_dim);
-                // skip the second transpose to avoid reversing it.
-                v = vNorm(k)
+                // attention_k_eq_v: V is a copy of the RAW k_proj output, captured
+                // BEFORE k_norm and BEFORE RoPE — matching the reference
+                // implementation (mlx_lm/models/gemma4_text.py:251-263, where
+                // `values = keys` is taken straight off k_proj and only v_norm +
+                // transpose are applied). Taking V after RoPE (as #247 did) bakes a
+                // position-dependent rotation into every value vector; the error
+                // grows with the position offset, so generation starts coherent and
+                // degenerates into token repetition past a few dozen tokens.
+                v = k
             }
+            v = vNorm(v)
+            v = v.transposed(0, 2, 1, 3)
+
+            k = kNorm(k)
+            k = k.transposed(0, 2, 1, 3)
+            k = gemma4ApplyRotaryPosition(rope, to: k, offset: activePositionOffset)
 
             if let cache {
                 let (updatedK, updatedV) = cache.update(keys: k, values: v)
